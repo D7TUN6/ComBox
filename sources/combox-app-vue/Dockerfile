@@ -1,4 +1,4 @@
-FROM node:22-bookworm AS base
+FROM node:26-bookworm AS base
 WORKDIR /app/combox-app-vue
 ARG COMBOX_API_VERSION=latest
 COPY package*.json ./
@@ -28,7 +28,7 @@ COPY tsconfig.app.json ./tsconfig.app.json
 COPY webpack.config.cjs ./webpack.config.cjs
 RUN npm run build
 
-FROM node:22-bookworm AS runtime
+FROM node:26-bookworm AS runtime
 WORKDIR /app/combox-app-vue
 ENV NODE_ENV=production
 COPY --from=build /app/combox-app-vue/dist ./dist
