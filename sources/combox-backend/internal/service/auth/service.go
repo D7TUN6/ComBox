@@ -1390,6 +1390,9 @@ func parseRefreshToken(refreshToken string) (string, string, error) {
 }
 
 func newRandomToken(size int) (string, error) {
+	if size <= 0 || size > 4096 {
+		return "", errors.New("invalid random token size")
+	}
 	buf := make([]byte, size)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
