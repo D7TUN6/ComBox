@@ -1,6 +1,12 @@
 import { reactive } from 'vue'
 import { resolveAudioMeta } from '../utils/audioMetadata'
 
+function cryptoRandom(): number {
+  const buf = new Uint32Array(1)
+  crypto.getRandomValues(buf)
+  return buf[0] / 0x100000000
+}
+
 export type ChatAudioTrack = {
   id: string
   url: string
@@ -185,7 +191,7 @@ function handleEnded() {
   if (state.shuffle && list.length > 1) {
     const from = currentIndex()
     let pick = from
-    while (pick === from) pick = Math.floor(Math.random() * list.length)
+    while (pick === from) pick = Math.floor(cryptoRandom() * list.length)
     activate(list[pick])
     return
   }
@@ -327,7 +333,7 @@ function move(direction: 1 | -1) {
   if (state.shuffle && list.length > 1) {
     const from = currentIndex()
     let pick = from
-    while (pick === from) pick = Math.floor(Math.random() * list.length)
+    while (pick === from) pick = Math.floor(cryptoRandom() * list.length)
     playIndex(pick)
     return
   }
