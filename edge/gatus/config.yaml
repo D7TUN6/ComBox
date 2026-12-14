@@ -21,7 +21,7 @@ ui:
 endpoints:
   - name: edge-nginx
     group: edge
-    url: "http://combox-edge-nginx/healthz"
+    url: "http://nginx/healthz"
     interval: 30s
     client:
       timeout: 5s
@@ -40,28 +40,20 @@ endpoints:
 
   - name: backend
     group: core
-    url: "https://combox-backend:8080/healthz"
+    url: "http://combox-backend:8080/healthz"
     interval: 30s
     client:
-      insecure: true
       timeout: 5s
-      tls:
-        certificate-file: /etc/nginx/mtls/edge.crt
-        private-key-file: /etc/nginx/mtls/edge.key
     conditions:
       - "[STATUS] == 200"
       - "[BODY].status == ok"
 
   - name: app-web
     group: core
-    url: "https://combox-app-vue-mtls:443/"
+    url: "http://combox-app-vue:4173/"
     interval: 30s
     client:
-      insecure: true
       timeout: 5s
-      tls:
-        certificate-file: /etc/nginx/mtls/edge.crt
-        private-key-file: /etc/nginx/mtls/edge.key
     conditions:
       - "[STATUS] == 200"
       - "[BODY] == pat(*id=\"app\"*)"
