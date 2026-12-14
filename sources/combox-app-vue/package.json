@@ -27,7 +27,7 @@
     "@types/node": "^24.10.1",
     "@vue/compiler-sfc": "^3.5.22",
     "copy-webpack-plugin": "^14.0.0",
-    "css-loader": "^7.1.2",
+    "css-loader": "^7.1.5",
     "esbuild": "^0.28.2",
     "esbuild-loader": "^4.5.0",
     "eslint": "^9.39.1",
