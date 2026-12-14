@@ -148,7 +148,9 @@ function serialisePage(page: OggPage, index: number, total: number, serial: numb
 }
 
 function randomSerial(): number {
-  return Math.floor(Math.random() * 0x100000000) >>> 0
+  const buf = new Uint32Array(1)
+  crypto.getRandomValues(buf)
+  return buf[0] >>> 0
 }
 
 export class OggOpusWriter {

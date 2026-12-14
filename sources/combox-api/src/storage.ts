@@ -168,7 +168,17 @@ export function createBrowserProfileStorage(key = 'combox.profile.v1'): ProfileS
       }
     },
     write(profile) {
-      writeRaw(key, JSON.stringify(profile))
+      // birthDate is personal data the server can always re-issue, so keep
+      // it out of the persisted cache instead of storing it in clear text.
+      writeRaw(
+        key,
+        JSON.stringify({
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          avatarDataUrl: profile.avatarDataUrl,
+          gradient: profile.gradient,
+        }),
+      )
     },
     clear() {
       clearRaw(key)

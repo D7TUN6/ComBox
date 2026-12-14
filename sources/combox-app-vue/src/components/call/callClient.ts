@@ -769,7 +769,10 @@ export class CallClient {
   }
 
   private nextID(prefix: string): string {
-    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const buf = new Uint8Array(4)
+    crypto.getRandomValues(buf)
+    const suffix = [...buf].map((b) => b.toString(16).padStart(2, '0')).join('')
+    return `${prefix}-${Date.now().toString(36)}-${suffix}`
   }
 
   private send(frame: Record<string, unknown>): void {

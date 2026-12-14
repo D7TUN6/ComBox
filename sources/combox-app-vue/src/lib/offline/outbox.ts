@@ -17,7 +17,10 @@ function nowIso() {
 }
 
 function genId() {
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const buf = new Uint8Array(8)
+  crypto.getRandomValues(buf)
+  const suffix = [...buf].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return `${Date.now()}-${suffix}`
 }
 
 export function listOutbox(): OutboxItem[] {
