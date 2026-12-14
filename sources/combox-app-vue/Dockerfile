@@ -1,6 +1,8 @@
 FROM node:22-bookworm AS base
 WORKDIR /app/combox-app-vue
 COPY combox-api /app/combox-api
+RUN npm --prefix /app/combox-api install --ignore-scripts \
+ && npm --prefix /app/combox-api run build
 COPY combox-app-vue/package*.json ./
 RUN npm install --ignore-scripts
 
