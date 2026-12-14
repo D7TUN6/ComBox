@@ -58,7 +58,7 @@ jobs:
 
       - uses: docker/build-push-action@v7
         with:
-          context: sources/combox-app-vue
+          context: sources
           file: sources/combox-app-vue/Dockerfile
           target: runtime
           push: true

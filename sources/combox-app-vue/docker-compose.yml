@@ -1,9 +1,8 @@
 services:
   combox-app:
     build:
-      context: .
-      additional_contexts:
-        combox_api: ../combox-api
+      context: ..
+      dockerfile: combox-app-vue/Dockerfile
       target: dev
     container_name: combox-app
     restart: unless-stopped
@@ -20,9 +19,8 @@ services:
 
   combox-app-e2e:
     build:
-      context: .
-      additional_contexts:
-        combox_api: ../combox-api
+      context: ..
+      dockerfile: combox-app-vue/Dockerfile
       target: e2e
     container_name: combox-app-e2e
     profiles: ["e2e"]
