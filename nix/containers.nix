@@ -161,8 +161,8 @@ in
       "nginx:1.27-alpine"
       "ghcr.io/techarohq/anubis:latest"
       "alpine:3.21"
-      "foxixus/combox-backend:latest"
-      "foxixus/combox-app-vue:latest"
+      "d7tun6/combox-backend:latest"
+      "d7tun6/combox-app-vue:latest"
       "postgres:16-alpine"
       "valkey/valkey:8.1.4-alpine"
       "docker.io/elestio/minio@sha256:25348a257f1ece1b192f25f6cd9854618fa86422ac87b494b5d4e629c556d4bd"
@@ -260,14 +260,14 @@ in
     };
 
     combox-backend = {
-      image = "foxixus/combox-backend:latest";
+      image = "d7tun6/combox-backend:latest";
       environmentFiles = [ envFile ];
       dependsOn = [ "postgres" "valkey" "minio" ];
       extraOptions = networkOpts;
     };
 
     combox-app-vue = {
-      image = "foxixus/combox-app-vue:latest";
+      image = "d7tun6/combox-app-vue:latest";
       environmentFiles = [ envFile ];
       extraOptions = networkOpts;
     };

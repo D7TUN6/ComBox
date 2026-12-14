@@ -149,7 +149,7 @@ services:
       - letsencrypt:/etc/letsencrypt
 
   combox-backend:
-    image: foxixus/combox-backend:latest
+    image: d7tun6/combox-backend:latest
     container_name: combox-backend
     restart: unless-stopped
     environment:
@@ -197,7 +197,7 @@ services:
         condition: service_started
 
   combox-app-vue:
-    image: foxixus/combox-app-vue:latest
+    image: d7tun6/combox-app-vue:latest
     container_name: combox-app-vue
     restart: unless-stopped
     environment:

@@ -8,7 +8,7 @@ Each entry is an independent project with its own git history, build tooling, an
 
 | Dir | Stack | Entrypoint |
 |-----|-------|-----------|
-| `sources/combox-backend` | Go | `cmd/api/main.go` (`foxixus/combox-backend` image) |
+| `sources/combox-backend` | Go | `cmd/api/main.go` (`d7tun6/combox-backend` image) |
 | `sources/combox-api` | TypeScript SDK | `src/index.ts` (re-exports `comboxApi.ts`) / `tsconfig.json` |
 | `sources/combox-app-vue` | Vue 3 + Vuetify + webpack | `index.html`, `src/` |
 | `sources/combox-edge` | Edge/infra orchestration | `docker-compose.yml`, `nginx/`, `scripts/` |
