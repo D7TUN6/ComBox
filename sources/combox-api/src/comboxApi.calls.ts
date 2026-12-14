@@ -77,7 +77,7 @@ export function getDeviceID(): string {
         ? crypto.randomUUID()
         : (() => {
             const buf = new Uint8Array(16)
-            crypto.getRandomValues(buf)
+            globalThis.crypto.getRandomValues(buf)
             return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('')
           })()
     window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated)
