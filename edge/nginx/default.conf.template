@@ -1,0 +1,1056 @@
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  '' close;
+}
+
+# Allow upstream DNS records to appear later (backend/app stacks run separately).
+resolver ${EDGE_DNS_RESOLVER} ipv6=off valid=10s;
+
+upstream backend_upstream {
+  zone backend_upstream 64k;
+  least_conn;
+  ${BACKEND_SERVERS}
+}
+
+upstream app_upstream {
+  zone app_upstream 64k;
+  least_conn;
+  ${APP_SERVERS}
+}
+
+upstream site_upstream {
+  zone site_upstream 64k;
+  least_conn;
+  ${SITE_SERVERS}
+}
+
+map $http_accept_language $edge_locale {
+  default ${EDGE_DEFAULT_LOCALE};
+  ~*^ru ru;
+  ~*^be be;
+  ~*^nl nl;
+  ~*^uk uk;
+  ~*^pl pl;
+  ~*^de de;
+  ~*^ro ro;
+  ~*^en en;
+}
+
+map $http_accept_language $strings_locale {
+  default ${EDGE_DEFAULT_LOCALE};
+  ~*^ru ru;
+  ~*^be be;
+  ~*^nl nl;
+  ~*^uk uk;
+  ~*^pl pl;
+  ~*^de de;
+  ~*^ro ro;
+  ~*^en en;
+}
+
+map "" $admin_ui {
+  default "${ADMIN_UI}";
+}
+
+map $admin_ui $db_admin_upstream {
+  default "${PGWEB_UPSTREAM}";
+  pgweb "${PGWEB_UPSTREAM}";
+  pgadmin "pgadmin:80";
+}
+
+map "" $logs_ui_upstream {
+  default "${LOGS_UI_UPSTREAM}";
+}
+
+map $host $web_upstream_name {
+  default app_upstream;
+  ${EDGE_SITE_DOMAIN} site_upstream;
+  ${EDGE_APP_DOMAIN} app_upstream;
+}
+
+map $http_origin $api_cors_allow_origin {
+  default "";
+  "~^https://(${EDGE_APP_DOMAIN}|${EDGE_API_DOMAIN})(:[0-9]+)?$" $http_origin;
+}
+
+map $http_origin $api_private_cors_allow_origin {
+  default "";
+  "~${EDGE_PRIVATE_CORS_ORIGIN_REGEX}" $http_origin;
+}
+
+map "" $api_private_cors_allow_methods {
+  default "${EDGE_PRIVATE_CORS_ALLOW_METHODS}";
+}
+
+map "" $api_private_cors_allow_headers {
+  default "${EDGE_PRIVATE_CORS_ALLOW_HEADERS}";
+}
+
+map $http_origin $api_public_cors_allow_origin {
+  default "";
+  "~${EDGE_PUBLIC_CORS_ORIGIN_REGEX}" $http_origin;
+}
+
+map "${EDGE_MAINTENANCE_MODE}" $edge_maintenance_enabled {
+  default 0;
+  "~*^(1|true|yes|on)$" 1;
+}
+
+map "${EDGE_BROWSER_PROTECTION_ENABLED}" $edge_browser_protection_enabled {
+  default 0;
+  "~*^(1|true|yes|on)$" 1;
+}
+
+map $edge_browser_protection_enabled $site_browser_guard_target {
+  default "";
+  1 "${ANUBIS_SITE_UPSTREAM}";
+}
+
+map "$edge_browser_protection_enabled:$host" $root_browser_guard_target {
+  default "";
+  "~^1:${EDGE_SITE_DOMAIN}$" "${ANUBIS_SITE_UPSTREAM}";
+  "~^1:.*$" "${ANUBIS_APP_UPSTREAM}";
+}
+
+map "" $api_public_cors_allow_methods {
+  default "${EDGE_PUBLIC_CORS_ALLOW_METHODS}";
+}
+
+map "" $api_public_cors_allow_headers {
+  default "${EDGE_PUBLIC_CORS_ALLOW_HEADERS}";
+}
+
+map $host $web_tls_sni {
+  default "${EDGE_APP_TLS_SNI}";
+  ${EDGE_SITE_DOMAIN} "${EDGE_SITE_TLS_SNI}";
+  ${EDGE_APP_DOMAIN} "${EDGE_APP_TLS_SNI}";
+}
+
+geo $edge_is_vpn {
+  default 0;
+  ${VPN_CIDR} 1;
+  ${VPN_DOCKER_CIDR} 1;
+}
+
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=${EDGE_RATE_LIMIT_RPS};
+limit_req_zone $binary_remote_addr zone=web_limit:10m rate=${EDGE_WEB_RATE_LIMIT_RPS};
+
+log_format edge_json escape=json
+  '{"time":"$time_iso8601","remote_addr":"$remote_addr","request_id":"$request_id",'
+  '"method":"$request_method","uri":"$request_uri","status":$status,'
+  '"bytes_sent":$bytes_sent,"referer":"$http_referer","user_agent":"$http_user_agent",'
+  '"request_time":$request_time,"upstream":"$upstream_addr","upstream_status":"$upstream_status"}';
+
+access_log /var/log/nginx/access.log edge_json;
+access_log /dev/stdout edge_json;
+error_log /var/log/nginx/error.log warn;
+error_log /dev/stderr warn;
+
+server {
+  listen 80;
+  listen 443 ssl;
+  server_name _;
+  resolver ${EDGE_DNS_RESOLVER} ipv6=off valid=10s;
+
+  ssl_certificate /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_prefer_server_ciphers off;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_timeout 10m;
+
+  client_max_body_size ${EDGE_CLIENT_MAX_BODY_SIZE};
+
+  add_header X-Frame-Options "DENY" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+
+  error_page 403 /errors/403.html;
+  error_page 404 /errors/404.html;
+  error_page 500 /errors/500.html;
+  error_page 502 /errors/502.html;
+  error_page 503 /errors/503.html;
+  error_page 504 /errors/504.html;
+  error_page 418 = @root_browser_guard;
+  error_page 419 = @site_browser_guard;
+
+  # Error HTML pages are internal, but their assets (css/js) must be public.
+  location = /errors/403.html { root /usr/share/nginx/html; internal; }
+  location = /errors/404.html { root /usr/share/nginx/html; internal; }
+  location = /errors/500.html { root /usr/share/nginx/html; internal; }
+  location = /errors/502.html { root /usr/share/nginx/html; internal; }
+  location = /errors/503.html { root /usr/share/nginx/html; internal; }
+  location = /errors/504.html { root /usr/share/nginx/html; internal; }
+  location ^~ /errors/ { root /usr/share/nginx/html; }
+
+  location = /__edge_404 {
+    internal;
+    try_files /__edge_missing__ =404;
+  }
+
+  # Avoid leaking Authelia favicon to the whole origin.
+  location = /favicon.ico {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location = /favicon.png {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location = /apple-touch-icon.png {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location ~* ^/tools/[^/]+/favicon\.(ico|png)$ {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location = /healthz {
+    access_log off;
+    add_header Content-Type text/plain;
+    return 200 "ok\n";
+  }
+
+  location = /maintenance {
+    return 302 $scheme://$http_host/maintenance/;
+  }
+
+  location = /maintenance/ {
+    root /usr/share/nginx/html;
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+    try_files /maintenance/index.html =503;
+  }
+
+  location ^~ /maintenance/ {
+    root /usr/share/nginx/html;
+    add_header Cache-Control "public, max-age=3600" always;
+    try_files $uri =404;
+  }
+
+  location ~* ^/(postgres|pg|valkey|redis|minio|s3)(/|$) {
+    access_log off;
+    return 404;
+  }
+
+  location = /tools {
+    return 301 /tools/;
+  }
+
+  location = /tools/ {
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    root /usr/share/nginx/html;
+    try_files /tools/index.html =404;
+  }
+
+  location @authelia_signin {
+    return 302 /authelia/?rd=$target_url;
+  }
+
+  # Authelia portal must be reachable without VPN so users can login/2FA and reach wg-ui.
+  location ^~ /authelia/api/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/api/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location ^~ /authelia/static/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/static/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location = /authelia/manifest.json {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/manifest.json;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location ^~ /authelia/locales/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/locales/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location /authelia/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Prefix /authelia;
+    proxy_set_header X-Forwarded-Uri $request_uri;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Connection "";
+    proxy_set_header Accept-Encoding "";
+    sub_filter_once on;
+    sub_filter_types text/html;
+    sub_filter 'data-basepath=""' 'data-basepath="/authelia"';
+    sub_filter 'href="/static/' 'href="/authelia/static/';
+    sub_filter 'src="/static/' 'src="/authelia/static/';
+    sub_filter 'href="/manifest.json"' 'href="/authelia/manifest.json"';
+    sub_filter 'href="/locales/' 'href="/authelia/locales/';
+  }
+
+  # Authelia frontend uses absolute paths (/static, /api, /locales, /manifest.json).
+  # We proxy them at root to make /authelia/ work reliably.
+  location ^~ /static/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/static/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location = /manifest.json {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/manifest.json;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location ^~ /locales/ {
+    proxy_pass http://${AUTHELIA_UPSTREAM}/locales/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location /auth/ {
+    return 301 /authelia/$is_args$args;
+  }
+
+  location = /authelia-unavailable {
+    return 503;
+  }
+
+  location ~ ^/(2fa|one-time-password|first-factor|second-factor|consent|logout|reset-password|totp)(/|$) {
+    return 302 /authelia$uri$is_args$args;
+  }
+
+  location = /internal/authelia/authz {
+    internal;
+    proxy_pass http://${AUTHELIA_UPSTREAM}/api/authz/auth-request;
+    proxy_set_header Host $host;
+    proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Uri $request_uri;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Content-Length "";
+    proxy_pass_request_body off;
+  }
+
+  # wg-ui is allowed without VPN, but still requires Authelia (2FA).
+  location /tools/wireguard/ {
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    rewrite ^/tools/wireguard/(.*)$ /$1 break;
+    proxy_intercept_errors on;
+    proxy_pass http://${WIREGUARD_UPSTREAM}/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+    proxy_set_header Accept-Encoding "";
+    sub_filter_once on;
+    sub_filter_types text/html;
+    sub_filter '<base href="/">' '<base href="/tools/wireguard/">';
+    sub_filter 'src="/static/' 'src="/tools/wireguard/static/';
+    sub_filter 'href="/static/' 'href="/tools/wireguard/static/';
+    sub_filter 'href="/favicon.ico"' 'href="/tools/wireguard/favicon.ico"';
+  }
+
+  location = /strings/auto.json {
+    root /usr/share/nginx/html;
+    try_files /strings/$strings_locale.json /strings/en.json =404;
+  }
+
+  location /strings/ {
+    root /usr/share/nginx/html;
+    try_files $uri =404;
+  }
+
+  location /tools/minio/ws/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+
+    rewrite ^/tools/minio/(.*)$ /$1 break;
+    proxy_intercept_errors off;
+    proxy_pass http://minio:9001/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+  }
+
+  # MinIO console uses absolute paths (/static, /api). Expose them under /tools/minio/
+  # so they don't get intercepted by Authelia's /static and /api locations.
+  location ^~ /tools/minio/static/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    rewrite ^/tools/minio/static/(.*)$ /static/$1 break;
+    proxy_intercept_errors on;
+    proxy_pass http://minio:9001;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+  }
+
+  location ^~ /tools/minio/api/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+
+    rewrite ^/tools/minio/api/(.*)$ /api/$1 break;
+    proxy_intercept_errors off;
+    proxy_pass http://minio:9001;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+  }
+
+  location /tools/minio/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    rewrite ^/tools/minio/(.*)$ /$1 break;
+    proxy_intercept_errors on;
+    proxy_pass http://minio:9001/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+    proxy_set_header Accept-Encoding "";
+    sub_filter_once on;
+    sub_filter_types *;
+    sub_filter '<base href="/"/>' '<base href="/tools/minio/"/>';
+  }
+
+  location ^~ /tools/pgadmin/ {
+    return 301 /tools/db/;
+  }
+
+  location /tools/db/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    proxy_intercept_errors on;
+    proxy_pass http://$db_admin_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    # pgAdmin renders parts of UI in embedded frames. Global DENY breaks those panes.
+    proxy_hide_header X-Frame-Options;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+  }
+
+  location /tools/logs/ {
+    if ($edge_is_vpn = 0) { rewrite ^ /__edge_404 last; }
+
+    set $target_url $scheme://$http_host$request_uri;
+    auth_request /internal/authelia/authz;
+    error_page 401 = @authelia_signin;
+    error_page 403 = @authelia_signin;
+
+    proxy_intercept_errors on;
+    proxy_pass http://$logs_ui_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+  }
+
+  # Calls signaling channel: long-lived WebSocket, same rules as /ws.
+  location = /api/private/v1/calls/ws {
+    proxy_pass http://backend_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_BACKEND_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream off;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Client-Locale $edge_locale;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout ${EDGE_WS_READ_TIMEOUT};
+    proxy_buffering off;
+
+    add_header Access-Control-Allow-Origin $api_private_cors_allow_origin always;
+    add_header Access-Control-Allow-Credentials "true" always;
+    add_header Vary "Origin" always;
+  }
+
+  location /api/private/ {
+    if ($request_method = OPTIONS) {
+      add_header Access-Control-Allow-Origin $api_private_cors_allow_origin always;
+      add_header Access-Control-Allow-Credentials "true" always;
+      add_header Access-Control-Allow-Private-Network "true" always;
+      add_header Access-Control-Allow-Methods $api_private_cors_allow_methods always;
+      add_header Access-Control-Allow-Headers $api_private_cors_allow_headers always;
+      add_header Access-Control-Max-Age "86400" always;
+      add_header Vary "Origin" always;
+      return 204;
+    }
+
+    # Keep backend JSON errors and preserve CORS headers for browser clients.
+    proxy_intercept_errors off;
+    error_page 502 503 504 = @api_private_upstream_error;
+    proxy_pass http://backend_upstream;
+    proxy_http_version 1.1;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_BACKEND_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Client-Locale $edge_locale;
+    limit_req zone=api_limit burst=${EDGE_RATE_LIMIT_BURST} nodelay;
+
+    add_header Access-Control-Allow-Origin $api_private_cors_allow_origin always;
+    add_header Access-Control-Allow-Credentials "true" always;
+    add_header Vary "Origin" always;
+  }
+
+  location @api_private_upstream_error {
+    internal;
+    default_type application/json;
+    add_header Access-Control-Allow-Origin $api_private_cors_allow_origin always;
+    add_header Access-Control-Allow-Credentials "true" always;
+    add_header Vary "Origin" always;
+    return 502 '{"code":"internal","message":"upstream unavailable","details":{}}';
+  }
+
+  location /api/public/ {
+    if ($request_method = OPTIONS) {
+      add_header Access-Control-Allow-Origin $api_public_cors_allow_origin always;
+      add_header Access-Control-Allow-Private-Network "true" always;
+      add_header Access-Control-Allow-Methods $api_public_cors_allow_methods always;
+      add_header Access-Control-Allow-Headers $api_public_cors_allow_headers always;
+      add_header Access-Control-Max-Age "86400" always;
+      add_header Vary "Origin" always;
+      return 204;
+    }
+
+    proxy_intercept_errors on;
+    error_page 404 /errors/404.html;
+    error_page 500 /errors/500.html;
+    error_page 502 /errors/502.html;
+    error_page 503 /errors/503.html;
+    error_page 504 /errors/504.html;
+    proxy_pass http://backend_upstream;
+    proxy_http_version 1.1;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_BACKEND_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Client-Locale $edge_locale;
+    limit_req zone=api_limit burst=${EDGE_RATE_LIMIT_BURST} nodelay;
+
+    add_header Access-Control-Allow-Origin $api_public_cors_allow_origin always;
+    add_header Vary "Origin" always;
+  }
+
+  # Public S3 object/presigned URLs (signed by backend with host app.combox.local).
+  # Keep Host header as minio:9000 so S3 signature that was created for internal host stays valid.
+  location ^~ /chat-media/ {
+    proxy_pass http://minio:9000;
+    proxy_http_version 1.1;
+    proxy_set_header Host 10.90.0.12:9000;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_request_buffering off;
+    proxy_buffering off;
+  }
+
+  # Authelia portal API endpoints (/api/state, /api/firstfactor, etc.).
+  # More specific backend routes (/api/private, /api/public) are matched first.
+  location ^~ /api/ {
+    if ($edge_maintenance_enabled = 1) {
+      return 302 $scheme://$http_host/maintenance/;
+    }
+
+    proxy_pass http://${AUTHELIA_UPSTREAM}/api/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  location = /api/private/v1/ws {
+    proxy_pass http://backend_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_BACKEND_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream off;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Client-Locale $edge_locale;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout ${EDGE_WS_READ_TIMEOUT};
+    proxy_buffering off;
+
+    add_header Access-Control-Allow-Origin $api_private_cors_allow_origin always;
+    add_header Access-Control-Allow-Credentials "true" always;
+    add_header Vary "Origin" always;
+  }
+
+  location /ws/ {
+    if ($edge_maintenance_enabled = 1) {
+      return 302 $scheme://$http_host/maintenance/;
+    }
+
+    proxy_pass http://backend_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_BACKEND_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header X-Client-Locale $edge_locale;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 3600s;
+    proxy_read_timeout ${EDGE_WS_READ_TIMEOUT};
+  }
+
+  location /site/ {
+    limit_req zone=web_limit burst=${EDGE_WEB_RATE_LIMIT_BURST} nodelay;
+
+    if ($site_browser_guard_target != "") {
+      return 419;
+    }
+
+    proxy_intercept_errors on;
+    proxy_pass http://site_upstream/;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_SITE_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+
+  # The browser fetches the PWA manifest during the very first page load, before
+  # the Anubis challenge cookie exists. The HTML challenge body makes the manifest
+  # parse fail ("Manifest: Syntax error"), so serve this static JSON straight from
+  # the site/app upstream and skip the anti-bot guard for it only.
+  location = /manifest.webmanifest {
+    limit_req zone=web_limit burst=${EDGE_WEB_RATE_LIMIT_BURST} nodelay;
+
+    proxy_intercept_errors on;
+    proxy_pass http://$web_upstream_name;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $web_tls_sni;
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+
+  location / {
+    if ($edge_maintenance_enabled = 1) {
+      return 302 $scheme://$http_host/maintenance/;
+    }
+
+    if ($host = ${EDGE_API_DOMAIN}) {
+      return 404;
+    }
+
+    limit_req zone=web_limit burst=${EDGE_WEB_RATE_LIMIT_BURST} nodelay;
+
+    if ($root_browser_guard_target != "") {
+      return 418;
+    }
+
+    proxy_intercept_errors on;
+    proxy_pass http://$web_upstream_name;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $web_tls_sni;
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+
+  location @site_browser_guard {
+    proxy_pass $site_browser_guard_target;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  location @root_browser_guard {
+    proxy_pass $root_browser_guard_target;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+
+server {
+  listen 8088;
+  server_name _;
+  resolver ${EDGE_DNS_RESOLVER} ipv6=off valid=10s;
+
+  # Public S3 object/presigned URLs. Anubis forwards normal browser traffic to
+  # this server, so /chat-media/ must proxy to MinIO here as well as on :80.
+  location ^~ /chat-media/ {
+    proxy_pass http://minio:9000;
+    proxy_http_version 1.1;
+    proxy_set_header Host 10.90.0.12:9000;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_request_buffering off;
+    proxy_buffering off;
+  }
+
+  location / {
+    proxy_intercept_errors on;
+    proxy_pass http://app_upstream;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_APP_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host ${EDGE_APP_DOMAIN};
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+}
+
+server {
+  listen 8089;
+  server_name _;
+  resolver ${EDGE_DNS_RESOLVER} ipv6=off valid=10s;
+
+  # Public S3 object/presigned URLs. Anubis forwards normal browser traffic to
+  # this server, so /chat-media/ must proxy to MinIO here as well as on :80.
+  location ^~ /chat-media/ {
+    proxy_pass http://minio:9000;
+    proxy_http_version 1.1;
+    proxy_set_header Host 10.90.0.12:9000;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_request_buffering off;
+    proxy_buffering off;
+  }
+
+  location /site/ {
+    rewrite ^/site/(.*)$ /$1 break;
+    proxy_intercept_errors on;
+    proxy_pass http://site_upstream/;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_SITE_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host ${EDGE_SITE_DOMAIN};
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+
+  location / {
+    proxy_intercept_errors on;
+    proxy_pass http://site_upstream;
+    proxy_http_version 1.1;
+    proxy_ssl_server_name on;
+    proxy_ssl_name ${EDGE_SITE_TLS_SNI};
+    proxy_ssl_verify ${EDGE_UPSTREAM_TLS_VERIFY};
+    proxy_ssl_verify_depth ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH};
+    proxy_ssl_trusted_certificate ${EDGE_UPSTREAM_TLS_TRUSTED_CA};
+    proxy_ssl_certificate ${EDGE_UPSTREAM_TLS_CLIENT_CERT};
+    proxy_ssl_certificate_key ${EDGE_UPSTREAM_TLS_CLIENT_KEY};
+
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries ${EDGE_UPSTREAM_TRIES};
+    proxy_next_upstream_timeout ${EDGE_UPSTREAM_TRIES_TIMEOUT};
+
+    proxy_set_header Host ${EDGE_SITE_DOMAIN};
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Client-Locale $edge_locale;
+  }
+}
+
+server {
+  listen 443 ssl;
+  server_name ${EDGE_STATUS_DOMAIN};
+
+  ssl_certificate /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+
+  location / {
+    proxy_pass http://${STATUS_UPSTREAM};
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+}
+
+server {
+  listen 9443 ssl;
+  server_name _;
+
+  ssl_certificate /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${EDGE_TLS_DOMAIN}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+
+  error_page 403 /errors/403.html;
+  error_page 404 /errors/404.html;
+  error_page 500 /errors/500.html;
+  error_page 502 /errors/502.html;
+  error_page 503 /errors/503.html;
+  error_page 504 /errors/504.html;
+
+  location = /errors/403.html { root /usr/share/nginx/html; internal; }
+  location = /errors/404.html { root /usr/share/nginx/html; internal; }
+  location = /errors/500.html { root /usr/share/nginx/html; internal; }
+  location = /errors/502.html { root /usr/share/nginx/html; internal; }
+  location = /errors/503.html { root /usr/share/nginx/html; internal; }
+  location = /errors/504.html { root /usr/share/nginx/html; internal; }
+  location ^~ /errors/ { root /usr/share/nginx/html; }
+
+  location = /__edge_404 {
+    internal;
+    try_files /__edge_missing__ =404;
+  }
+
+  location = /favicon.ico {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location = /favicon.png {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location = /apple-touch-icon.png {
+    access_log off;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    return 204;
+  }
+
+  location / {
+    allow ${VPN_CIDR};
+    allow ${VPN_DOCKER_CIDR};
+
+    deny all;
+
+    proxy_pass http://minio:9001/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+  }
+}

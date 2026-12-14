@@ -1,0 +1,263 @@
+name: combox
+
+services:
+  strings-validate:
+    image: python:3.12-alpine
+    container_name: combox-strings-validate
+    working_dir: /workspace
+    command: ["python", "edge/scripts/validate_strings.py"]
+    volumes:
+      - ./:/workspace:ro
+    restart: "no"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: combox-edge-nginx
+    restart: unless-stopped
+    depends_on:
+      strings-validate:
+        condition: service_completed_successfully
+      anubis-app:
+        condition: service_started
+      anubis-site:
+        condition: service_started
+      tls-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_started
+      valkey:
+        condition: service_started
+      minio:
+        condition: service_started
+      combox-backend:
+        condition: service_started
+      combox-app-vue:
+        condition: service_started
+    ports:
+      - "${EDGE_BIND_IP:-0.0.0.0}:${EDGE_HTTP_PORT:-80}:80"
+      - "${EDGE_BIND_IP:-0.0.0.0}:${EDGE_HTTPS_PORT:-443}:443"
+      - "${EDGE_BIND_IP:-0.0.0.0}:${EDGE_TOOLS_HTTPS_PORT:-9443}:9443"
+    environment:
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-combox-backend:8080}
+      APP_UPSTREAM: ${APP_UPSTREAM:-combox-app-vue:4173}
+      SITE_UPSTREAM: ${SITE_UPSTREAM:-host.docker.internal:3001}
+      BACKEND_SERVERS: ${BACKEND_SERVERS:-server combox-backend:8080 resolve;}
+      APP_SERVERS: ${APP_SERVERS:-server combox-app-vue:4173 resolve;}
+      SITE_SERVERS: ${SITE_SERVERS:-server host.docker.internal:3001;}
+      EDGE_CLIENT_MAX_BODY_SIZE: ${EDGE_CLIENT_MAX_BODY_SIZE:-25m}
+      EDGE_WS_READ_TIMEOUT: ${EDGE_WS_READ_TIMEOUT:-3600s}
+      EDGE_UPSTREAM_TLS_VERIFY: ${EDGE_UPSTREAM_TLS_VERIFY:-off}
+      EDGE_UPSTREAM_TLS_VERIFY_DEPTH: ${EDGE_UPSTREAM_TLS_VERIFY_DEPTH:-2}
+      EDGE_UPSTREAM_TLS_TRUSTED_CA: ${EDGE_UPSTREAM_TLS_TRUSTED_CA:-/etc/nginx/mtls/ca.crt}
+      EDGE_UPSTREAM_TLS_CLIENT_CERT: ${EDGE_UPSTREAM_TLS_CLIENT_CERT:-/etc/nginx/mtls/edge.crt}
+      EDGE_UPSTREAM_TLS_CLIENT_KEY: ${EDGE_UPSTREAM_TLS_CLIENT_KEY:-/etc/nginx/mtls/edge.key}
+      EDGE_BACKEND_TLS_SNI: ${EDGE_BACKEND_TLS_SNI:-combox-backend}
+      EDGE_APP_TLS_SNI: ${EDGE_APP_TLS_SNI:-combox-app-vue}
+      EDGE_SITE_TLS_SNI: ${EDGE_SITE_TLS_SNI:-host.docker.internal}
+      EDGE_UPSTREAM_TRIES: ${EDGE_UPSTREAM_TRIES:-3}
+      EDGE_UPSTREAM_TRIES_TIMEOUT: ${EDGE_UPSTREAM_TRIES_TIMEOUT:-5s}
+      EDGE_RATE_LIMIT_RPS: ${EDGE_RATE_LIMIT_RPS:-30r/s}
+      EDGE_RATE_LIMIT_BURST: ${EDGE_RATE_LIMIT_BURST:-60}
+      EDGE_WEB_RATE_LIMIT_RPS: ${EDGE_WEB_RATE_LIMIT_RPS:-12r/s}
+      EDGE_WEB_RATE_LIMIT_BURST: ${EDGE_WEB_RATE_LIMIT_BURST:-48}
+      EDGE_BROWSER_PROTECTION_ENABLED: ${EDGE_BROWSER_PROTECTION_ENABLED:-true}
+      EDGE_DEFAULT_LOCALE: ${EDGE_DEFAULT_LOCALE:-en}
+      EDGE_DNS_RESOLVER: ${EDGE_DNS_RESOLVER:-127.0.0.11}
+      EDGE_TLS_DOMAIN: ${EDGE_TLS_DOMAIN:-localhost}
+      EDGE_SITE_DOMAIN: ${EDGE_SITE_DOMAIN:-localhost}
+      EDGE_APP_DOMAIN: ${EDGE_APP_DOMAIN:-app.localhost}
+      EDGE_API_DOMAIN: ${EDGE_API_DOMAIN:-api.localhost}
+      EDGE_PRIVATE_CORS_ORIGIN_REGEX: ${EDGE_PRIVATE_CORS_ORIGIN_REGEX:-^https?://[^/]+$}
+      EDGE_PRIVATE_CORS_ALLOW_METHODS: ${EDGE_PRIVATE_CORS_ALLOW_METHODS:-GET, POST, PUT, PATCH, DELETE, OPTIONS}
+      EDGE_PRIVATE_CORS_ALLOW_HEADERS: ${EDGE_PRIVATE_CORS_ALLOW_HEADERS:-Authorization, Content-Type, Accept, Cache-Control, Pragma, X-Requested-With, X-Client-Locale, X-Request-ID}
+      EDGE_PUBLIC_CORS_ALLOW_ANY: ${EDGE_PUBLIC_CORS_ALLOW_ANY:-true}
+      EDGE_PUBLIC_CORS_ORIGIN_REGEX: ${EDGE_PUBLIC_CORS_ORIGIN_REGEX:-^https?://[^/]+$}
+      EDGE_PUBLIC_CORS_ALLOW_METHODS: ${EDGE_PUBLIC_CORS_ALLOW_METHODS:-GET, POST, PUT, PATCH, DELETE, OPTIONS}
+      EDGE_PUBLIC_CORS_ALLOW_HEADERS: ${EDGE_PUBLIC_CORS_ALLOW_HEADERS:-Authorization, Content-Type, Accept, Cache-Control, Pragma, X-Requested-With, X-Client-Locale, X-Request-ID}
+      EDGE_STATUS_DOMAIN: ${EDGE_STATUS_DOMAIN:-status.localhost}
+      ADMIN_UI: ${ADMIN_UI:-pgweb}
+      LOGS_UI_UPSTREAM: ${LOGS_UI_UPSTREAM:-logs-ui:8080}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./edge/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./edge/nginx/run-nginx.sh:/usr/local/bin/run-nginx.sh:ro
+      - ./edge/nginx/tools:/usr/share/nginx/html/tools:ro
+      - ./edge/nginx/errors:/usr/share/nginx/html/errors:ro
+      - ./edge/nginx/maintenance:/usr/share/nginx/html/maintenance:ro
+      - ./edge/strings:/usr/share/nginx/html/strings:ro
+      - certbot_www:/var/www/certbot
+      - letsencrypt:/etc/letsencrypt
+      - nginx_logs:/var/log/nginx
+    entrypoint: ["/bin/sh", "/usr/local/bin/run-nginx.sh"]
+
+  anubis-app:
+    image: ghcr.io/techarohq/anubis:latest
+    container_name: combox-edge-anubis-app
+    restart: unless-stopped
+    depends_on:
+      strings-validate:
+        condition: service_completed_successfully
+    environment:
+      BIND: :8923
+      TARGET: http://nginx:8088
+      COOKIE_DOMAIN: ${EDGE_APP_DOMAIN:-app.localhost}
+      REDIRECT_DOMAINS: ${EDGE_APP_DOMAIN:-app.localhost}
+      DIFFICULTY: ${EDGE_APP_ANUBIS_DIFFICULTY:-6}
+      OG_PASSTHROUGH: ${EDGE_APP_ANUBIS_OG_PASSTHROUGH:-true}
+      OG_EXPIRY_TIME: ${EDGE_APP_ANUBIS_OG_EXPIRY_TIME:-30m}
+      OG_CACHE_CONSIDER_HOST: ${EDGE_APP_ANUBIS_OG_CACHE_CONSIDER_HOST:-true}
+      SERVE_ROBOTS_TXT: ${EDGE_APP_ANUBIS_SERVE_ROBOTS_TXT:-false}
+    expose:
+      - "8923"
+
+  anubis-site:
+    image: ghcr.io/techarohq/anubis:latest
+    container_name: combox-edge-anubis-site
+    restart: unless-stopped
+    depends_on:
+      strings-validate:
+        condition: service_completed_successfully
+    environment:
+      BIND: :8923
+      TARGET: http://nginx:8089
+      COOKIE_DOMAIN: ${EDGE_SITE_DOMAIN:-localhost}
+      REDIRECT_DOMAINS: ${EDGE_SITE_DOMAIN:-localhost}
+      DIFFICULTY: ${EDGE_SITE_ANUBIS_DIFFICULTY:-8}
+      OG_PASSTHROUGH: ${EDGE_SITE_ANUBIS_OG_PASSTHROUGH:-true}
+      OG_EXPIRY_TIME: ${EDGE_SITE_ANUBIS_OG_EXPIRY_TIME:-30m}
+      OG_CACHE_CONSIDER_HOST: ${EDGE_SITE_ANUBIS_OG_CACHE_CONSIDER_HOST:-true}
+      SERVE_ROBOTS_TXT: ${EDGE_SITE_ANUBIS_SERVE_ROBOTS_TXT:-false}
+    expose:
+      - "8923"
+
+  tls-init:
+    image: alpine:3.21
+    container_name: combox-edge-tls-init
+    restart: "no"
+    environment:
+      EDGE_TLS_DOMAIN: ${EDGE_TLS_DOMAIN:-localhost}
+      EDGE_APP_DOMAIN: ${EDGE_APP_DOMAIN:-app.localhost}
+      EDGE_API_DOMAIN: ${EDGE_API_DOMAIN:-api.localhost}
+      EDGE_STATUS_DOMAIN: ${EDGE_STATUS_DOMAIN:-status.localhost}
+    command:
+      - /bin/sh
+      - -c
+      - apk add --no-cache openssl >/dev/null && /bin/sh /scripts/init-self-signed.sh
+    volumes:
+      - ./edge/scripts:/scripts:ro
+      - letsencrypt:/etc/letsencrypt
+
+  combox-backend:
+    image: foxixus/combox-backend:latest
+    container_name: combox-backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      HTTP_ADDRESS: ${HTTP_ADDRESS:-:8080}
+      TLS_ENABLED: ${TLS_ENABLED:-false}
+      HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-10s}
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-15s}
+      HTTP_SHUTDOWN_TIMEOUT: ${HTTP_SHUTDOWN_TIMEOUT:-15s}
+      READY_TIMEOUT: ${READY_TIMEOUT:-2s}
+      DEFAULT_LOCALE: ${DEFAULT_LOCALE:-en}
+      POSTGRES_DSN: postgres://${POSTGRES_USER:-chat}:${POSTGRES_PASSWORD:-chat_local_password}@postgres:5432/${POSTGRES_DB:-chat}?sslmode=disable
+      VALKEY_ADDR: valkey:6379
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
+      VALKEY_DB: ${VALKEY_DB:-0}
+      MINIO_API_INTERNAL: ${MINIO_API_INTERNAL:-minio:9000}
+      MINIO_PUBLIC_BASE_URL: ${MINIO_PUBLIC_BASE_URL:-}
+      MINIO_BUCKET: ${MINIO_BUCKET:-chat-media}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      MINIO_SSE_MODE: ${MINIO_SSE_MODE:-s3}
+      AUTH_ACCESS_SECRET: ${AUTH_ACCESS_SECRET:-replace_with_access_secret_min_32_chars}
+      AUTH_REFRESH_SECRET: ${AUTH_REFRESH_SECRET:-replace_with_refresh_secret_min_32_chars}
+      AUTH_EMAIL_VERIFY_ENABLED: ${AUTH_EMAIL_VERIFY_ENABLED:-true}
+      AUTH_EMAIL_CODE_TTL: ${AUTH_EMAIL_CODE_TTL:-10m}
+      AUTH_EMAIL_CODE_MAX_ATTEMPTS: ${AUTH_EMAIL_CODE_MAX_ATTEMPTS:-5}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-Combox <noreply@your-domain.example>}
+      RESEND_BASE_URL: ${RESEND_BASE_URL:-https://api.resend.com}
+      GIPHY_API_KEY: ${GIPHY_API_KEY:-}
+      BOT_TOKEN_PEPPER: ${BOT_TOKEN_PEPPER:-replace_with_bot_token_pepper_min_32_chars}
+      AUTH_ACCESS_TTL: ${AUTH_ACCESS_TTL:-15m}
+      AUTH_REFRESH_TTL: ${AUTH_REFRESH_TTL:-720h}
+      MIGRATIONS_ENABLED: ${MIGRATIONS_ENABLED:-true}
+      MIGRATIONS_PATH: /app/migrations
+      STRINGS_PATH: /app/strings
+    depends_on:
+      postgres:
+        condition: service_started
+      valkey:
+        condition: service_started
+      minio:
+        condition: service_started
+
+  combox-app-vue:
+    image: foxixus/combox-app-vue:latest
+    container_name: combox-app-vue
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4173
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-https://api.localhost/api/private/v1}
+      PUBLIC_WS_BASE_URL: ${PUBLIC_WS_BASE_URL:-wss://api.localhost/api/private/v1/ws}
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: combox-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-chat}
+      POSTGRES_USER: ${POSTGRES_USER:-chat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chat_local_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  valkey:
+    image: valkey/valkey:8.1.4-alpine
+    container_name: combox-valkey
+    restart: unless-stopped
+    volumes:
+      - valkey_data:/data
+
+  minio:
+    image: docker.io/elestio/minio@sha256:25348a257f1ece1b192f25f6cd9854618fa86422ac87b494b5d4e629c556d4bd
+    container_name: combox-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    command: ["server", "/data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/data
+
+  pgweb:
+    image: sosedoff/pgweb:latest
+    container_name: combox-pgweb
+    profiles: ["admin-pgweb"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_started
+    command:
+      - /usr/bin/pgweb
+      - --bind=0.0.0.0
+      - --listen=8081
+      - --prefix=tools/db
+      - --host=postgres
+      - --port=5432
+      - --user=${POSTGRES_USER:-chat}
+      - --pass=${POSTGRES_PASSWORD:-chat_local_password}
+
+volumes:
+  postgres_data:
+  valkey_data:
+  minio_data:
+  certbot_www:
+  letsencrypt:
+  nginx_logs:
