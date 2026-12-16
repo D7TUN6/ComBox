@@ -147,7 +147,11 @@ func (r *CallRepository) ListRecentCallsWithParticipants(ctx context.Context, ch
 		return nil, err
 	}
 
-	ids := make([]string, 0, len(records))
+	capHint := len(records)
+	if capHint > maxRecentCallsLimit {
+		capHint = maxRecentCallsLimit
+	}
+	ids := make([]string, 0, capHint)
 	for _, record := range records {
 		ids = append(ids, record.ID)
 	}
@@ -162,7 +166,7 @@ func (r *CallRepository) ListRecentCallsWithParticipants(ctx context.Context, ch
 	}
 	defer rows.Close()
 
-	byCall := make(map[string][]string, len(records))
+	byCall := make(map[string][]string, capHint)
 	for rows.Next() {
 		var callID, userID string
 		if err := rows.Scan(&callID, &userID); err != nil {
@@ -174,7 +178,7 @@ func (r *CallRepository) ListRecentCallsWithParticipants(ctx context.Context, ch
 		return nil, err
 	}
 
-	entries := make([]calls.CallHistoryEntry, 0, len(records))
+	entries := make([]calls.CallHistoryEntry, 0, capHint)
 	for _, record := range records {
 		entries = append(entries, calls.CallHistoryEntry{Call: record, Participants: byCall[record.ID]})
 	}

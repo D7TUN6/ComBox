@@ -15,39 +15,13 @@ export type AttachmentToken = {
 // large messages.
 const MAX_MESSAGE_CHARS = 200_000
 
-// Strict token pattern (fix for CodeQL js/polynomial-redos,
-// "Polynomial regular expression used on uncontrolled data").
-//
-// The previous pattern was:
-//   /\[\[att:([^|\]]+)\|([^|\]]*)\|([^|\]]*)\|([^\]]*)\]\]/g
-// Its last field `[^\]]*` also matches `|`, so on an input with k pipes and
-// no closing `]]` the engine had to try every distribution of the pipes over
-// the three `\|` separators plus the greedy tail — O(k^3) backtracking.
-// That nested/overlapping-quantifier shape is exactly what the query flags.
-//
-// The rewritten pattern below matches in linear time because every
-// quantified class is DISJOINT from the literal that follows it
-// (`[^|\]]` can never match `|` or `]`):
-//   * each `\|` / `\]\]` literal admits at most ONE alignment — shrinking a
-//     group exposes a non-delimiter where a delimiter is required, so that
-//     attempt fails in O(1). This is the possessive-quantifier / atomic-group
-//     equivalent; JS has no `(?>…)` syntax, so disjoint alphabets + anchors
-//     are the idiomatic emulation.
-//   * there are no nested quantifiers: every `{m,n}` applies to a single
-//     character class, never to a group containing another quantifier.
-//   * every repetition is bounded (`{1,256}`, `{0,2048}`), so one match
-//     attempt from a given start position costs O(1) steps no matter how
-//     long the input is; scanning all start positions is O(n) overall.
-// Encoder-produced tokens always satisfy these bounds (ids are UUID-sized,
-// percent-encoded fields of realistic filenames stay far below 2048 chars),
-// so legitimate messages parse exactly as before; only malformed or absurd
-// candidates are left as plain text.
-//
-// The optional 5th field (`flags`, e.g. "round,voice") follows the same
-// disjoint bounded shape, so the flags extension preserves the linear-time
-// guarantee.
-const TOKEN_STRICT_RE =
-  /\[\[att:([^|\]]{1,256})\|([^|\]]{0,2048})\|([^|\]]{0,2048})\|([^|\]]{0,2048})(?:\|([^|\]]{0,2048}))?\]\]/g
+// Tokens are extracted with a hand-written linear scanner (indexOf-based)
+// instead of a regex: no backtracking surface at all on uncontrolled input.
+// Field bounds mirror the encoder (ids are UUID-sized, percent-encoded
+// fields of realistic filenames stay far below 2048 chars), so legitimate
+// messages parse exactly as before; only malformed or absurd candidates
+// are left as plain text.
+const TOKEN_PREFIX = '[[att:'
 
 // Single-character repetition only (`\n` repeated) — linear, no nested
 // quantifiers, no backtracking ambiguity. Not part of the finding.
@@ -88,30 +62,61 @@ export function parseMessageContent(raw: string): { text: string; attachments: A
     // Defense in depth: keep the full text, skip token extraction.
     return { text: collapseBlankLines(input), attachments }
   }
-  TOKEN_STRICT_RE.lastIndex = 0
-  const text = input.replace(
-    TOKEN_STRICT_RE,
-    (full, id: string, filename: string, mimeType: string, kind: string, flags?: string) => {
-      const decodedFilename = safeDecodeComponent(filename)
-      const decodedMimeType = safeDecodeComponent(mimeType)
-      const decodedKind = safeDecodeComponent(kind || 'file')
-      if (decodedFilename === null || decodedMimeType === null || decodedKind === null) return full
-      let decodedFlags: string | undefined
-      if (flags !== undefined) {
-        const decoded = safeDecodeComponent(flags)
-        if (decoded === null) return full
-        decodedFlags = decoded ? decoded : undefined
-      }
+
+  let text = ''
+  let i = 0
+  while (i < input.length) {
+    const start = input.indexOf(TOKEN_PREFIX, i)
+    if (start === -1) {
+      text += input.slice(i)
+      break
+    }
+    const end = input.indexOf(']]', start + TOKEN_PREFIX.length)
+    if (end === -1) {
+      text += input.slice(i)
+      break
+    }
+    const inner = input.slice(start + TOKEN_PREFIX.length, end)
+    const parts = inner.split('|')
+    const [id, filename, mimeType, kind, flags] = parts
+    const valid =
+      (parts.length === 4 || parts.length === 5) &&
+      id.length >= 1 &&
+      id.length <= 256 &&
+      filename.length <= 2048 &&
+      mimeType.length <= 2048 &&
+      kind.length <= 2048 &&
+      (flags === undefined || flags.length <= 2048) &&
+      !parts.some((field) => field.includes(']'))
+    if (!valid) {
+      text += input.slice(i, start + TOKEN_PREFIX.length)
+      i = start + TOKEN_PREFIX.length
+      continue
+    }
+    text += input.slice(i, start)
+    const decodedFilename = safeDecodeComponent(filename)
+    const decodedMimeType = safeDecodeComponent(mimeType)
+    const decodedKind = safeDecodeComponent(kind || 'file')
+    let decodedFlags: string | undefined
+    let decodeOk = decodedFilename !== null && decodedMimeType !== null && decodedKind !== null
+    if (decodeOk && flags !== undefined) {
+      const decoded = safeDecodeComponent(flags)
+      if (decoded === null) decodeOk = false
+      else decodedFlags = decoded ? decoded : undefined
+    }
+    if (!decodeOk) {
+      text += input.slice(start, end + 2)
+    } else {
       attachments.push({
         id: id.trim(),
-        filename: decodedFilename,
-        mimeType: decodedMimeType,
-        kind: decodedKind,
+        filename: decodedFilename as string,
+        mimeType: decodedMimeType as string,
+        kind: decodedKind as string,
         flags: decodedFlags,
       })
-      return ''
-    },
-  )
+    }
+    i = end + 2
+  }
 
   return {
     text: collapseBlankLines(text),
