@@ -14,7 +14,7 @@
   "dependencies": {
     "@mdi/font": "^7.4.47",
     "combox-api": "file:../combox-api",
-    "emojibase-data": "^17.0.0",
+    "emojibase-data": "^18.0.0",
     "highlight.js": "^11.12.0",
     "plyr": "^3.8.5",
     "serve": "^14.2.8",
