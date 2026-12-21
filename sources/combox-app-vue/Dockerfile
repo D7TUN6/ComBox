@@ -1,4 +1,4 @@
-FROM node:22-bookworm AS base
+FROM node:25-bookworm AS base
 WORKDIR /app/combox-app-vue
 COPY combox-api /app/combox-api
 RUN npm --prefix /app/combox-api install --ignore-scripts \
@@ -26,7 +26,7 @@ COPY combox-app-vue/tsconfig.app.json ./tsconfig.app.json
 COPY combox-app-vue/webpack.config.cjs ./webpack.config.cjs
 RUN npm run build
 
-FROM node:22-bookworm AS runtime
+FROM node:25-bookworm AS runtime
 WORKDIR /app/combox-app-vue
 ENV NODE_ENV=production
 COPY --from=build /app/combox-app-vue/dist ./dist
