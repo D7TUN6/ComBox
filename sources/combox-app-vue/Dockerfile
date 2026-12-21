@@ -37,7 +37,7 @@ COPY --from=build /app/combox-app-vue/node_modules ./node_modules
 EXPOSE 4173
 CMD ["npm", "run", "preview"]
 
-FROM mcr.microsoft.com/playwright:v1.66.0-noble AS e2e
+FROM mcr.microsoft.com/playwright:v1.66.1-noble AS e2e
 WORKDIR /tests
 COPY combox-app-vue/package*.json ./
 ARG COMBOX_API_VERSION=latest
